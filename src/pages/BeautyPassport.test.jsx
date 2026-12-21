@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
@@ -120,6 +120,122 @@ describe("BeautyPassport page", () => {
     expect(screen.getAllByText("Amira Al-Fahad")).toHaveLength(2);
   });
 
+  it("shows the booked client's note and all allergies on opening", async () => {
+    getClientsMock.mockResolvedValue([...CLIENTS, {
+      ...CLIENTS[0], id: "c2", allergies: ["PPD", "Latex"],
+    }]);
+    getClientVisitHistoryMock.mockResolvedValue([
+      { id: "v2", visit_date: "2026-08-01", summary_notes: "Use a cool gloss" },
+    ]);
+    renderPassport("/passport?client=c2");
+    const glance = within(await screen.findByRole("region", { name: "At a glance" }));
+    expect(await glance.findByText("Use a cool gloss")).toBeInTheDocument();
+    expect(glance.getByText("PPD, Latex")).toBeInTheDocument();
+    expect(getClientVisitHistoryMock).toHaveBeenCalledWith("c2");
+  });
+
+  it("dates the last non-empty formula without borrowing an older note", async () => {
+    getClientVisitHistoryMock.mockResolvedValue([
+      { id: "v3", visit_date: "2026-08-01", formula_data: { mix: " " }, summary_notes: " " },
+      { id: "v2", visit_date: "2026-07-20", formula_data: { mix: "7A" }, summary_notes: "Older note" },
+      { id: "v1", visit_date: "2026-06-20", formula_data: { mix: "6B" } },
+    ]);
+    renderPassport();
+    const glance = within(await screen.findByRole("region", { name: "At a glance" }));
+    expect(await glance.findByText("7A")).toHaveTextContent("20 July 2026");
+    expect(glance.getByText("No note recorded for the latest visit")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /20 July 2026/ })).toBeInTheDocument();
+    expect(glance.queryByText("Older note")).not.toBeInTheDocument();
+  });
+
+  it("skips non-string formulas and uses the last valid mix and its own date", async () => {
+    getClientVisitHistoryMock.mockResolvedValue([
+      { id: "v4", visit_date: "2026-08-03", formula_data: { mix: { shade: "7" } }, summary_notes: "Latest note" },
+      { id: "v3", visit_date: "2026-08-02", formula_data: { mix: 123 } },
+      { id: "v2", visit_date: "2026-08-01", formula_data: { mix: ["Invalid mix"] } },
+      { id: "v1", visit_date: "2026-07-20", formula_data: { mix: " 7A " } },
+    ]);
+    renderPassport();
+    const glance = within(await screen.findByRole("region", { name: "At a glance" }));
+    expect(await glance.findByText("7A")).toHaveTextContent("20 July 2026");
+    expect(glance.getByText("Latest note")).toBeInTheDocument();
+    await userEvent.setup().click(screen.getByRole("button", { name: /3 August 2026/ }));
+    expect(glance.getByText("7A")).toBeInTheDocument();
+  });
+
+  it("shows visits while appointments are pending and after they fail", async () => {
+    let failAppointments;
+    getAppointmentsByClientMock.mockReturnValue(new Promise((_, reject) => { failAppointments = reject; }));
+    getClientVisitHistoryMock.mockResolvedValue([
+      { id: "v1", visit_date: "2026-07-20", formula_data: { mix: "7A" }, summary_notes: "Cool gloss" },
+    ]);
+    renderPassport();
+    const glance = within(await screen.findByRole("region", { name: "At a glance" }));
+    expect(await glance.findByText("Cool gloss")).toBeInTheDocument();
+    expect(screen.getByText("Loading…")).toBeInTheDocument();
+    expect(glance.queryByRole("status")).not.toBeInTheDocument();
+    failAppointments(new Error("Appointments unavailable"));
+    expect(await screen.findByText("Appointments unavailable")).toBeInTheDocument();
+    expect(screen.queryByText("No appointments booked yet.")).not.toBeInTheDocument();
+    expect(glance.queryByRole("alert")).not.toBeInTheDocument();
+    expect(glance.getByText("Cool gloss")).toBeInTheDocument();
+    expect(glance.getByText("7A")).toHaveTextContent("20 July 2026");
+    expect(screen.getByRole("button", { name: /20 July 2026/ })).toBeInTheDocument();
+  });
+
+  it("hides previous history on client switches and distinguishes loading, failure and empty history", async () => {
+    const user = userEvent.setup();
+    getClientsMock.mockResolvedValue([...CLIENTS,
+      { ...CLIENTS[0], id: "c2", full_name: "Maya" },
+      { ...CLIENTS[0], id: "c3", full_name: "Noor" },
+    ]);
+    let fail;
+    getClientVisitHistoryMock
+      .mockResolvedValueOnce([{ id: "v1", visit_date: "2026-07-20", summary_notes: "Private note", formula_data: { mix: "7A" } }])
+      .mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }));
+    renderPassport();
+    await screen.findByText("Private note");
+    await user.click(screen.getByText("Maya"));
+    const glance = within(screen.getByRole("region", { name: "At a glance" }));
+    expect(glance.getByRole("status")).toBeInTheDocument();
+    expect(await screen.findByText("No appointments booked yet.")).toBeInTheDocument();
+    expect(screen.getAllByText("Loading…")).toHaveLength(2);
+    expect(screen.queryByText(/Private note|7A|20 July 2026|No formula recorded/)).not.toBeInTheDocument();
+    fail(new Error("History unavailable"));
+    expect(await glance.findByRole("alert")).toHaveTextContent("History unavailable");
+    expect(screen.getAllByText("History unavailable")).toHaveLength(2);
+    expect(screen.getByText("No appointments booked yet.")).toBeInTheDocument();
+    expect(screen.queryByText(/Private note|7A|No formula recorded|No visits logged|No note recorded/)).not.toBeInTheDocument();
+    await user.click(screen.getByText("Noor"));
+    expect(await glance.findByText("No formula recorded")).toBeInTheDocument();
+    expect(glance.getByText("No visits recorded")).toBeInTheDocument();
+    expect(glance.queryByText("No note recorded for the latest visit")).not.toBeInTheDocument();
+    expect(glance.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("keeps client B visible when client A's history resolves late", async () => {
+    const user = userEvent.setup();
+    getClientsMock.mockResolvedValue([...CLIENTS, { ...CLIENTS[0], id: "c2", full_name: "Client B" }]);
+    let resolveA;
+    const pendingA = new Promise((resolve) => { resolveA = resolve; });
+    getClientVisitHistoryMock.mockImplementation((id) => id === "c1" ? pendingA : [
+      { id: "b", visit_date: "2026-08-02", summary_notes: "Note B", formula_data: { mix: "Mix B" } },
+    ]);
+    renderPassport();
+    await waitFor(() => expect(getClientVisitHistoryMock).toHaveBeenCalledWith("c1"));
+    await user.click(screen.getByText("Client B"));
+    await screen.findByText("Note B");
+
+    await act(async () => {
+      resolveA([{ id: "a", visit_date: "2026-08-01", summary_notes: "Note A", formula_data: { mix: "Mix A" } }]);
+      await pendingA;
+    });
+    expect(screen.getByText("Note B")).toBeInTheDocument();
+    expect(screen.getByText("Mix B")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /2 August 2026/ })).toBeInTheDocument();
+    expect(screen.queryByText(/Note A|Mix A|^1 August 2026$/)).not.toBeInTheDocument();
+  });
+
   it("renders the visit timeline once visits load, with services/duration/notes", async () => {
     getClientVisitHistoryMock.mockResolvedValue([
       {
@@ -136,11 +252,10 @@ describe("BeautyPassport page", () => {
     renderPassport();
     await screen.findByRole("heading", { name: "Amira Al-Fahad" });
 
-    expect(await screen.findByText(/20 July 2026/)).toBeInTheDocument();
-    await user.click(screen.getByText(/20 July 2026/));
+    await user.click(await screen.findByRole("button", { name: /20 July 2026/ }));
 
-    expect(await screen.findByText("Loves a warm gloss.")).toBeInTheDocument();
-    expect(screen.getByText("7.3 + 20vol")).toBeInTheDocument();
+    expect(screen.getAllByText("Loves a warm gloss.")).toHaveLength(2);
+    expect(screen.getAllByText("7.3 + 20vol")).toHaveLength(2);
     expect(screen.getByText("Gloss refresh in 6 weeks")).toBeInTheDocument();
     expect(screen.getByText("Olaplex No.3")).toBeInTheDocument();
     // Duration renders inline as part of the collapsed summary line (e.g.

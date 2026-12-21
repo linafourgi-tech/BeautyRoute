@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { AlertTriangle, Phone, Mail, Plus, ChevronDown, ChevronUp, Image as ImageIcon, Sparkles, Copy, Check, Search } from "lucide-react";
+import { AlertTriangle, FlaskConical, NotebookPen, Phone, Mail, Plus, ChevronDown, ChevronUp, Image as ImageIcon, Sparkles, Copy, Check, Search } from "lucide-react";
 import Layout from "../components/Layout";
 import { useCurrentWorkspace } from "../hooks/useCurrentWorkspace";
 import { useSession } from "../hooks/useSession";
@@ -21,6 +21,44 @@ import { t, translateEnum, intlLocale } from "../lib/i18n";
 // Dialog/Input/Select/Button components. Every data hook, effect, handler,
 // and piece of state below is byte-for-byte the same as before; only
 // markup/styling changed.
+
+// A SQL date is a calendar day. Keep it unchanged across local time zones.
+function formatVisitDate(date, lang) {
+  return new Date(date).toLocaleDateString(intlLocale(lang), { dateStyle: "long", timeZone: "UTC" });
+}
+
+function formulaMix(visit) {
+  const mix = visit.formula_data?.mix;
+  return typeof mix === "string" ? mix.trim() : "";
+}
+
+function useClientHistory(clientId, token, load, fallback) {
+  const [result, setResult] = useState(null);
+
+  useEffect(() => {
+    setResult(null);
+    if (!clientId) return;
+    let cancelled = false;
+    async function fetchRows() {
+      try {
+        const rows = await load(clientId);
+        if (!cancelled) setResult({ clientId, token, rows });
+      } catch (error) {
+        if (!cancelled) setResult({ clientId, token, failed: true, message: error?.message });
+      }
+    }
+    fetchRows();
+    return () => { cancelled = true; };
+  }, [clientId, token, load]);
+
+  // Block stale rows and errors even before the new client's effect runs.
+  const current = result?.clientId === clientId && result?.token === token ? result : null;
+  return {
+    rows: current?.rows ?? [],
+    loading: !current,
+    error: current?.failed ? current.message || fallback : null,
+  };
+}
 
 function initials(name) {
   return (name || "?").split(" ").map((n) => n[0]).slice(0, 2).join("").toUpperCase();
@@ -57,11 +95,20 @@ export default function BeautyPassport() {
   const selectedId = searchParams.get("client");
   const client = clients.find((c) => c.id === selectedId) ?? null;
 
-  const [appointments, setAppointments] = useState([]);
-  const [visits, setVisits] = useState([]);
-  const [detailLoading, setDetailLoading] = useState(false);
-  const [detailError, setDetailError] = useState(null);
   const [reloadToken, setReloadToken] = useState(0);
+  const appointmentHistory = useClientHistory(client?.id, reloadToken, getAppointmentsByClient, t("passport.appointmentsError", lang));
+  const visitHistory = useClientHistory(client?.id, reloadToken, getClientVisitHistory, t("passport.visitsError", lang));
+  const appointments = appointmentHistory.rows;
+  const visits = visitHistory.rows;
+  // Visit history is newest first. Only the formula can come from an older visit.
+  const formulaVisit = visits.find(formulaMix);
+  const latestNote = visits[0]?.summary_notes?.trim();
+  const noteText = visits.length ? latestNote || t("passport.noVisitNote", lang) : t("passport.noVisitsRecorded", lang);
+  function historyFeedback({ loading, error }) {
+    if (loading) return <p style={{ color: "var(--text-tertiary)" }}>{t("route.loading", lang)}</p>;
+    if (error) return <p style={{ color: "var(--error-fg)" }}>{error}</p>;
+    return null;
+  }
 
   const [expandedVisitId, setExpandedVisitId] = useState(null);
   const [visitFiles, setVisitFiles] = useState({}); // visitId -> files[]
@@ -108,42 +155,6 @@ export default function BeautyPassport() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [workspaceId, workspaceLoading]);
 
-  useEffect(() => {
-    if (!client) {
-      setAppointments([]);
-      setVisits([]);
-      return;
-    }
-    let cancelled = false;
-
-    async function loadDetail() {
-      setDetailLoading(true);
-      setDetailError(null);
-      try {
-        const [apptRows, visitRows] = await Promise.all([
-          getAppointmentsByClient(client.id),
-          getClientVisitHistory(client.id),
-        ]);
-        if (cancelled) return;
-        setAppointments(apptRows ?? []);
-        setVisits(visitRows ?? []);
-      } catch (err) {
-        if (!cancelled) setDetailError(err.message || t("passport.detailErrorFallback", lang));
-      } finally {
-        if (!cancelled) setDetailLoading(false);
-      }
-    }
-
-    loadDetail();
-    return () => {
-      cancelled = true;
-    };
-    // `lang` is deliberately excluded -- see Appointments.jsx's identical
-    // comment for why (fallback error-message translation only, not worth
-    // an extra fetch on a language switch).
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [client, reloadToken]);
-
   const filteredClients = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) return clients;
@@ -184,7 +195,7 @@ export default function BeautyPassport() {
       appointment_id: visit.appointment_id || "",
       summary_notes: visit.summary_notes || "",
       products_used: (visit.products_used || []).join(", "),
-      formula_mix: visit.formula_data?.mix || "",
+      formula_mix: formulaMix(visit),
       recommendation: visit.formula_data?.recommendation || "",
       before_photo_url: "",
       after_photo_url: "",
@@ -356,15 +367,37 @@ export default function BeautyPassport() {
                 </span>
               </div>
 
+              <section aria-label={t("passport.glance", lang)} style={{ marginTop: "var(--space-6)" }}>
+                <h3 style={{ margin: 0, fontSize: "var(--text-h3)", color: "var(--text-primary)" }}>{t("passport.glance", lang)}</h3>
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 12, marginTop: 12 }}>
+                  <InfoCard
+                    icon={AlertTriangle}
+                    label={t("passport.allergies", lang)}
+                    value={client.allergies?.length ? client.allergies.join(", ") : t("passport.noneOnFile", lang)}
+                    warn={client.allergies?.length > 0}
+                  />
+                  {visitHistory.loading ? (
+                    <p role="status">{t("route.loading", lang)}</p>
+                  ) : visitHistory.error ? (
+                    <p role="alert" style={{ color: "var(--error-fg)" }}>{visitHistory.error}</p>
+                  ) : (
+                    <>
+                      <InfoCard
+                        icon={FlaskConical}
+                        label={t("passport.lastFormula", lang)}
+                        value={formulaVisit ? (
+                          <>{formulaMix(formulaVisit)}<br /><time dateTime={formulaVisit.visit_date}>{formatVisitDate(formulaVisit.visit_date, lang)}</time></>
+                        ) : t("passport.noFormula", lang)}
+                      />
+                      <InfoCard icon={NotebookPen} label={t("passport.latestVisitNote", lang)} value={noteText} />
+                    </>
+                  )}
+                </div>
+              </section>
+
               <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 12, marginTop: "var(--space-6)" }}>
                 <InfoCard icon={Phone} label={t("passport.phone", lang)} value={client.phone || t("passport.notOnFile", lang)} />
                 <InfoCard icon={Mail} label={t("passport.email", lang)} value={client.email || t("passport.notOnFile", lang)} />
-                <InfoCard
-                  icon={AlertTriangle}
-                  label={t("passport.allergies", lang)}
-                  value={client.allergies?.length ? client.allergies.join(", ") : t("passport.noneOnFile", lang)}
-                  warn={client.allergies?.length > 0}
-                />
                 <InfoCard icon={ImageIcon} label={t("passport.notes", lang)} value={client.internal_notes || t("passport.noInternalNotes", lang)} />
               </div>
 
@@ -376,16 +409,14 @@ export default function BeautyPassport() {
               )}
             </div>
 
-            {detailError && <p style={{ fontSize: 14, color: "var(--error-fg)" }}>{detailError}</p>}
-
             {/* Appointment history */}
             <div>
               <h3 style={{ fontFamily: "var(--font-display)", fontSize: "var(--text-h3)", color: "var(--text-primary)", margin: "0 0 var(--space-4)" }}>{t("passport.appointmentHistory", lang)}</h3>
-              {detailLoading && <p style={{ color: "var(--text-tertiary)", fontSize: 14 }}>{t("route.loading", lang)}</p>}
-              {!detailLoading && appointments.length === 0 && (
+              {historyFeedback(appointmentHistory)}
+              {!appointmentHistory.loading && !appointmentHistory.error && appointments.length === 0 && (
                 <p style={{ color: "var(--text-tertiary)", fontSize: 14 }}>{t("passport.noAppointmentsYet", lang)}</p>
               )}
-              {!detailLoading && appointments.length > 0 && (
+              {appointments.length > 0 && (
                 <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
                   {appointments.map((a) => (
                     <div key={a.id} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, borderRadius: "var(--radius-lg)", border: "1px solid var(--border-subtle)", background: "var(--surface-card)", padding: "12px 16px", fontSize: 14 }}>
@@ -409,8 +440,8 @@ export default function BeautyPassport() {
                 <Button variant="secondary" size="sm" icon={<Plus size={15} />} onClick={openLogVisit}>{t("passport.logVisit", lang)}</Button>
               </div>
 
-              {detailLoading && <p style={{ color: "var(--text-tertiary)", fontSize: 14 }}>{t("route.loading", lang)}</p>}
-              {!detailLoading && visits.length === 0 && (
+              {historyFeedback(visitHistory)}
+              {!visitHistory.loading && !visitHistory.error && visits.length === 0 && (
                 <p style={{ color: "var(--text-tertiary)", fontSize: 14 }}>{t("passport.noVisitsLogged", lang)}</p>
               )}
 
@@ -427,7 +458,7 @@ export default function BeautyPassport() {
                     <div key={v.id} style={{ borderRadius: "var(--radius-lg)", border: "1px solid var(--border-subtle)", background: "var(--surface-card)", overflow: "hidden" }}>
                       <button onClick={() => toggleVisit(v)} style={{ width: "100%", display: "flex", alignItems: "center", justifyContent: "space-between", padding: "var(--space-5)", textAlign: "left", background: "none", border: "none", cursor: "pointer", fontFamily: "var(--font-body)" }}>
                         <div>
-                          <p style={{ margin: 0, fontFamily: "var(--font-display)", fontSize: "var(--text-h4)", color: "var(--text-primary)" }}>{new Date(v.visit_date).toLocaleDateString(intlLocale(lang), { day: "numeric", month: "long", year: "numeric" })}</p>
+                          <p style={{ margin: 0, fontFamily: "var(--font-display)", fontSize: "var(--text-h4)", color: "var(--text-primary)" }}>{formatVisitDate(v.visit_date, lang)}</p>
                           <p style={{ margin: "3px 0 0", fontSize: 12, color: "var(--text-tertiary)" }}>
                             {services.length > 0 ? services.join(", ") : t("passport.noLinkedServices", lang)}
                             {duration ? ` · ${duration}` : ""}
@@ -456,7 +487,7 @@ export default function BeautyPassport() {
                             )}
                           </PassportField>
                           <PassportField label={t("passport.field.formula", lang)}>
-                            <p style={{ margin: 0, fontSize: 14, color: "var(--text-primary)" }}>{v.formula_data?.mix || "—"}</p>
+                            <p style={{ margin: 0, fontSize: 14, color: "var(--text-primary)" }}>{formulaMix(v) || "—"}</p>
                           </PassportField>
                           <PassportField label={t("passport.field.nextRecommendation", lang)}>
                             <p style={{ margin: 0, fontSize: 14, color: "var(--text-primary)" }}>{v.formula_data?.recommendation || "—"}</p>

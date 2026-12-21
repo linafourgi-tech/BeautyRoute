@@ -22,7 +22,11 @@ export async function getClientVisitHistory(clientId: string) {
       )
     `)
     .eq('client_id', clientId)
+    // Visits have no time of day. For the same date, prefer the last record
+    // created (which may differ from service order). ID only breaks exact ties.
     .order('visit_date', { ascending: false })
+    .order('created_at', { ascending: false })
+    .order('id', { ascending: false })
 
   if (error) throw error
   return data
