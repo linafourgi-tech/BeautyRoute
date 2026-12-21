@@ -24,7 +24,7 @@
     "mapbox-gl": "^3.27.0",
     "react": "^19.2.7",
     "react-dom": "^19.2.7",
-    "react-router-dom": "^7.18.1",
+    "react-router-dom": "^7.18.5",
     "recharts": "^3.9.2"
   },
   "devDependencies": {
@@ -41,7 +41,7 @@
     "postcss": "^8.5.19",
     "supabase": "^2.109.1",
     "tailwindcss": "^4.3.3",
-    "vite": "^8.1.6",
+    "vite": "^8.1.7",
     "vitest": "^4.1.10"
   }
 }
