@@ -6,7 +6,7 @@ import { useCurrentWorkspace } from "../hooks/useCurrentWorkspace";
 import { useSession } from "../hooks/useSession";
 import { useSubscription } from "../hooks/useSubscription";
 import { hasFeature } from "../services/subscription";
-import { getClients } from "../services/clients";
+import { getPassportClients } from "../services/clients";
 import { getAppointmentsByClient } from "../services/appointments";
 import { getClientVisitHistory, createVisitLog, updateVisitLog } from "../services/visits";
 import { getFilesForEntity, createFile } from "../services/files";
@@ -134,7 +134,7 @@ export default function BeautyPassport() {
         return;
       }
       try {
-        const rows = await getClients(workspaceId);
+        const rows = await getPassportClients(workspaceId);
         if (!cancelled) {
           setClients(rows ?? []);
           if (!selectedId && rows?.[0]) {
@@ -153,7 +153,7 @@ export default function BeautyPassport() {
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [workspaceId, workspaceLoading]);
+  }, [workspaceId, workspaceLoading, reloadToken]);
 
   const filteredClients = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -338,7 +338,7 @@ export default function BeautyPassport() {
                 <div style={{ minWidth: 0, flex: 1 }}>
                   <p style={{ margin: 0, fontSize: 14, color: "var(--text-primary)", fontWeight: 500, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{c.full_name}</p>
                   <p style={{ margin: "2px 0 0", fontSize: 12, color: "var(--text-tertiary)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                    {c.last_visit_at ? t("passport.lastVisit", lang, { date: c.last_visit_at.slice(0, 10) }) : t("passport.noVisitsYet", lang)}
+                    {c.visits?.[0] ? t("passport.lastVisit", lang, { date: formatVisitDate(c.visits[0].visit_date, lang) }) : t("passport.noVisitsYet", lang)}
                   </p>
                 </div>
               </button>
