@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { AlertTriangle, Phone, Mail, Plus, ChevronDown, ChevronUp, Image as ImageIcon, Sparkles, Copy, Check, Search } from "lucide-react";
+import { AlertTriangle, FlaskConical, NotebookPen, Phone, Mail, Plus, ChevronDown, ChevronUp, Image as ImageIcon, Sparkles, Copy, Check, Search } from "lucide-react";
 import Layout from "../components/Layout";
 import { useCurrentWorkspace } from "../hooks/useCurrentWorkspace";
 import { useSession } from "../hooks/useSession";
@@ -21,6 +21,11 @@ import { t, translateEnum, intlLocale } from "../lib/i18n";
 // Dialog/Input/Select/Button components. Every data hook, effect, handler,
 // and piece of state below is byte-for-byte the same as before; only
 // markup/styling changed.
+
+// A SQL date is a calendar day. Keep it unchanged across local time zones.
+function formatVisitDate(date, lang) {
+  return new Date(date).toLocaleDateString(intlLocale(lang), { dateStyle: "long", timeZone: "UTC" });
+}
 
 function initials(name) {
   return (name || "?").split(" ").map((n) => n[0]).slice(0, 2).join("").toUpperCase();
@@ -57,11 +62,23 @@ export default function BeautyPassport() {
   const selectedId = searchParams.get("client");
   const client = clients.find((c) => c.id === selectedId) ?? null;
 
-  const [appointments, setAppointments] = useState([]);
-  const [visits, setVisits] = useState([]);
-  const [detailLoading, setDetailLoading] = useState(false);
-  const [detailError, setDetailError] = useState(null);
   const [reloadToken, setReloadToken] = useState(0);
+  const [history, setHistory] = useState(null);
+  // Guard the render before the new client's effect starts, too.
+  const detail = history?.clientId === client?.id && history?.token === reloadToken ? history : null;
+  const detailLoading = !detail;
+  const detailError = detail?.error;
+  const appointments = detail?.appointments ?? [];
+  const visits = detail?.visits ?? [];
+  // Visit history is newest first. Only the formula can come from an older visit.
+  const formulaVisit = visits.find((visit) => visit.formula_data?.mix?.trim());
+  const latestNote = visits[0]?.summary_notes?.trim();
+  const noteText = visits.length ? latestNote || t("passport.noVisitNote", lang) : t("passport.noVisitsRecorded", lang);
+  const historyFeedback = detailLoading ? (
+    <p style={{ color: "var(--text-tertiary)" }}>{t("route.loading", lang)}</p>
+  ) : detailError ? (
+    <p style={{ color: "var(--error-fg)" }}>{detailError}</p>
+  ) : null;
 
   const [expandedVisitId, setExpandedVisitId] = useState(null);
   const [visitFiles, setVisitFiles] = useState({}); // visitId -> files[]
@@ -110,27 +127,23 @@ export default function BeautyPassport() {
 
   useEffect(() => {
     if (!client) {
-      setAppointments([]);
-      setVisits([]);
+      setHistory(null);
       return;
     }
     let cancelled = false;
 
     async function loadDetail() {
-      setDetailLoading(true);
-      setDetailError(null);
+      setHistory(null);
+      const request = { clientId: client.id, token: reloadToken };
       try {
         const [apptRows, visitRows] = await Promise.all([
           getAppointmentsByClient(client.id),
           getClientVisitHistory(client.id),
         ]);
         if (cancelled) return;
-        setAppointments(apptRows ?? []);
-        setVisits(visitRows ?? []);
+        setHistory({ ...request, appointments: apptRows, visits: visitRows });
       } catch (err) {
-        if (!cancelled) setDetailError(err.message || t("passport.detailErrorFallback", lang));
-      } finally {
-        if (!cancelled) setDetailLoading(false);
+        if (!cancelled) setHistory({ ...request, error: err.message || t("passport.detailErrorFallback", lang) });
       }
     }
 
@@ -356,15 +369,37 @@ export default function BeautyPassport() {
                 </span>
               </div>
 
+              <section aria-label={t("passport.glance", lang)} style={{ marginTop: "var(--space-6)" }}>
+                <h3 style={{ margin: 0, fontSize: "var(--text-h3)", color: "var(--text-primary)" }}>{t("passport.glance", lang)}</h3>
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 12, marginTop: 12 }}>
+                  <InfoCard
+                    icon={AlertTriangle}
+                    label={t("passport.allergies", lang)}
+                    value={client.allergies?.length ? client.allergies.join(", ") : t("passport.noneOnFile", lang)}
+                    warn={client.allergies?.length > 0}
+                  />
+                  {detailLoading ? (
+                    <p role="status">{t("route.loading", lang)}</p>
+                  ) : detailError ? (
+                    <p role="alert" style={{ color: "var(--error-fg)" }}>{detailError}</p>
+                  ) : (
+                    <>
+                      <InfoCard
+                        icon={FlaskConical}
+                        label={t("passport.lastFormula", lang)}
+                        value={formulaVisit ? (
+                          <>{formulaVisit.formula_data.mix.trim()}<br /><time dateTime={formulaVisit.visit_date}>{formatVisitDate(formulaVisit.visit_date, lang)}</time></>
+                        ) : t("passport.noFormula", lang)}
+                      />
+                      <InfoCard icon={NotebookPen} label={t("passport.latestVisitNote", lang)} value={noteText} />
+                    </>
+                  )}
+                </div>
+              </section>
+
               <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 12, marginTop: "var(--space-6)" }}>
                 <InfoCard icon={Phone} label={t("passport.phone", lang)} value={client.phone || t("passport.notOnFile", lang)} />
                 <InfoCard icon={Mail} label={t("passport.email", lang)} value={client.email || t("passport.notOnFile", lang)} />
-                <InfoCard
-                  icon={AlertTriangle}
-                  label={t("passport.allergies", lang)}
-                  value={client.allergies?.length ? client.allergies.join(", ") : t("passport.noneOnFile", lang)}
-                  warn={client.allergies?.length > 0}
-                />
                 <InfoCard icon={ImageIcon} label={t("passport.notes", lang)} value={client.internal_notes || t("passport.noInternalNotes", lang)} />
               </div>
 
@@ -376,13 +411,11 @@ export default function BeautyPassport() {
               )}
             </div>
 
-            {detailError && <p style={{ fontSize: 14, color: "var(--error-fg)" }}>{detailError}</p>}
-
             {/* Appointment history */}
             <div>
               <h3 style={{ fontFamily: "var(--font-display)", fontSize: "var(--text-h3)", color: "var(--text-primary)", margin: "0 0 var(--space-4)" }}>{t("passport.appointmentHistory", lang)}</h3>
-              {detailLoading && <p style={{ color: "var(--text-tertiary)", fontSize: 14 }}>{t("route.loading", lang)}</p>}
-              {!detailLoading && appointments.length === 0 && (
+              {historyFeedback}
+              {!historyFeedback && appointments.length === 0 && (
                 <p style={{ color: "var(--text-tertiary)", fontSize: 14 }}>{t("passport.noAppointmentsYet", lang)}</p>
               )}
               {!detailLoading && appointments.length > 0 && (
@@ -409,8 +442,8 @@ export default function BeautyPassport() {
                 <Button variant="secondary" size="sm" icon={<Plus size={15} />} onClick={openLogVisit}>{t("passport.logVisit", lang)}</Button>
               </div>
 
-              {detailLoading && <p style={{ color: "var(--text-tertiary)", fontSize: 14 }}>{t("route.loading", lang)}</p>}
-              {!detailLoading && visits.length === 0 && (
+              {historyFeedback}
+              {!historyFeedback && visits.length === 0 && (
                 <p style={{ color: "var(--text-tertiary)", fontSize: 14 }}>{t("passport.noVisitsLogged", lang)}</p>
               )}
 
@@ -427,7 +460,7 @@ export default function BeautyPassport() {
                     <div key={v.id} style={{ borderRadius: "var(--radius-lg)", border: "1px solid var(--border-subtle)", background: "var(--surface-card)", overflow: "hidden" }}>
                       <button onClick={() => toggleVisit(v)} style={{ width: "100%", display: "flex", alignItems: "center", justifyContent: "space-between", padding: "var(--space-5)", textAlign: "left", background: "none", border: "none", cursor: "pointer", fontFamily: "var(--font-body)" }}>
                         <div>
-                          <p style={{ margin: 0, fontFamily: "var(--font-display)", fontSize: "var(--text-h4)", color: "var(--text-primary)" }}>{new Date(v.visit_date).toLocaleDateString(intlLocale(lang), { day: "numeric", month: "long", year: "numeric" })}</p>
+                          <p style={{ margin: 0, fontFamily: "var(--font-display)", fontSize: "var(--text-h4)", color: "var(--text-primary)" }}>{formatVisitDate(v.visit_date, lang)}</p>
                           <p style={{ margin: "3px 0 0", fontSize: 12, color: "var(--text-tertiary)" }}>
                             {services.length > 0 ? services.join(", ") : t("passport.noLinkedServices", lang)}
                             {duration ? ` · ${duration}` : ""}
