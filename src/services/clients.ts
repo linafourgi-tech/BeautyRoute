@@ -25,6 +25,20 @@ export async function getClients(workspaceId: string) {
   return data
 }
 
+// A Passport visit can be logged independently of a completed appointment.
+export async function getPassportClients(workspaceId: string) {
+  const { data, error } = await supabase
+    .from('clients')
+    .select(`${CLIENT_LIST_COLUMNS}, visits!visits_client_id_fkey(visit_date)`)
+    .eq('workspace_id', workspaceId)
+    .order('full_name', { ascending: true })
+    .order('visit_date', { ascending: false, referencedTable: 'visits' })
+    .limit(1, { referencedTable: 'visits' })
+
+  if (error) throw error
+  return data
+}
+
 // 2. Get a single client's profile by their ID
 export async function getClientById(id: string) {
   const { data, error } = await supabase

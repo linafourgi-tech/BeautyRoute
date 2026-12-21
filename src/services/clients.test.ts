@@ -7,7 +7,7 @@ vi.mock("../lib/supabase", () => ({
   },
 }));
 
-import { getClients } from "./clients";
+import { getClients, getPassportClients } from "./clients";
 
 function buildSelectChain(result: { data: unknown; error: unknown }) {
   const order = vi.fn().mockResolvedValue(result);
@@ -80,4 +80,21 @@ describe("getClients (Phase 13 Step 4: narrowed select)", () => {
 
     await expect(getClients("ws-1")).rejects.toThrow("connection lost");
   });
+});
+
+it("fetches at most one recorded visit date per Passport client in the workspace", async () => {
+  const rows = [{ id: "c1", visits: [{ visit_date: "2026-12-21" }] }, { id: "c2", visits: [] }];
+  const query = {
+    select: vi.fn().mockReturnThis(),
+    eq: vi.fn().mockReturnThis(),
+    order: vi.fn().mockReturnThis(),
+    limit: vi.fn().mockResolvedValue({ data: rows, error: null }),
+  };
+  fromMock.mockReturnValue(query);
+
+  await expect(getPassportClients("ws-1")).resolves.toEqual(rows);
+  expect(query.select).toHaveBeenCalledWith(expect.stringContaining("visits!visits_client_id_fkey(visit_date)"));
+  expect(query.eq).toHaveBeenCalledWith("workspace_id", "ws-1");
+  expect(query.order).toHaveBeenNthCalledWith(2, "visit_date", { ascending: false, referencedTable: "visits" });
+  expect(query.limit).toHaveBeenCalledWith(1, { referencedTable: "visits" });
 });

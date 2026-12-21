@@ -7,7 +7,7 @@ const useSessionMock = vi.fn();
 const useWorkspaceContextMock = vi.fn();
 const useCurrentWorkspaceMock = vi.fn();
 const useSubscriptionMock = vi.fn();
-const getClientsMock = vi.fn();
+const getPassportClientsMock = vi.fn();
 const getAppointmentsByClientMock = vi.fn();
 const getClientVisitHistoryMock = vi.fn();
 const createVisitLogMock = vi.fn();
@@ -22,7 +22,7 @@ vi.mock("../hooks/useSession", () => ({ useSession: () => useSessionMock() }));
 vi.mock("../contexts/useWorkspaceContext", () => ({ useWorkspaceContext: () => useWorkspaceContextMock() }));
 vi.mock("../hooks/useCurrentWorkspace", () => ({ useCurrentWorkspace: () => useCurrentWorkspaceMock() }));
 vi.mock("../hooks/useSubscription", () => ({ useSubscription: () => useSubscriptionMock() }));
-vi.mock("../services/clients", () => ({ getClients: (...a) => getClientsMock(...a) }));
+vi.mock("../services/clients", () => ({ getPassportClients: (...a) => getPassportClientsMock(...a) }));
 vi.mock("../services/appointments", () => ({ getAppointmentsByClient: (...a) => getAppointmentsByClientMock(...a) }));
 vi.mock("../services/visits", () => ({
   getClientVisitHistory: (...a) => getClientVisitHistoryMock(...a),
@@ -80,7 +80,7 @@ describe("BeautyPassport page", () => {
     useWorkspaceContextMock.mockReset();
     useCurrentWorkspaceMock.mockReset();
     useSubscriptionMock.mockReset();
-    getClientsMock.mockReset();
+    getPassportClientsMock.mockReset();
     getAppointmentsByClientMock.mockReset();
     getClientVisitHistoryMock.mockReset();
     createVisitLogMock.mockReset();
@@ -95,7 +95,7 @@ describe("BeautyPassport page", () => {
     useWorkspaceContextMock.mockReturnValue({ workspaces: [], workspace: null, workspaceId: "ws-1", selectWorkspace: vi.fn(), loading: false, error: null });
     useCurrentWorkspaceMock.mockReturnValue({ workspaceId: "ws-1", loading: false });
     useSubscriptionMock.mockReturnValue({ subscription: { plan_tier: "Pro", subscription_status: "active" } });
-    getClientsMock.mockResolvedValue(CLIENTS);
+    getPassportClientsMock.mockResolvedValue(CLIENTS);
     getAppointmentsByClientMock.mockResolvedValue([]);
     getClientVisitHistoryMock.mockResolvedValue([]);
     getFilesForEntityMock.mockResolvedValue([]);
@@ -120,8 +120,18 @@ describe("BeautyPassport page", () => {
     expect(screen.getAllByText("Amira Al-Fahad")).toHaveLength(2);
   });
 
+  it("shows the latest recorded visit in the sidebar without an appointment timestamp", async () => {
+    getPassportClientsMock.mockResolvedValue([
+      { ...CLIENTS[0], visits: [{ visit_date: "2026-12-21" }] },
+      { ...CLIENTS[0], id: "c2", full_name: "Client without visits", visits: [] },
+    ]);
+    renderPassport();
+    expect(await screen.findByRole("button", { name: /Amira Al-Fahad.*Last visit 21 December 2026/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Client without visits.*No visits yet/ })).toBeInTheDocument();
+  });
+
   it("shows the booked client's note and all allergies on opening", async () => {
-    getClientsMock.mockResolvedValue([...CLIENTS, {
+    getPassportClientsMock.mockResolvedValue([...CLIENTS, {
       ...CLIENTS[0], id: "c2", allergies: ["PPD", "Latex"],
     }]);
     getClientVisitHistoryMock.mockResolvedValue([
@@ -185,7 +195,7 @@ describe("BeautyPassport page", () => {
 
   it("hides previous history on client switches and distinguishes loading, failure and empty history", async () => {
     const user = userEvent.setup();
-    getClientsMock.mockResolvedValue([...CLIENTS,
+    getPassportClientsMock.mockResolvedValue([...CLIENTS,
       { ...CLIENTS[0], id: "c2", full_name: "Maya" },
       { ...CLIENTS[0], id: "c3", full_name: "Noor" },
     ]);
@@ -215,7 +225,7 @@ describe("BeautyPassport page", () => {
 
   it("keeps client B visible when client A's history resolves late", async () => {
     const user = userEvent.setup();
-    getClientsMock.mockResolvedValue([...CLIENTS, { ...CLIENTS[0], id: "c2", full_name: "Client B" }]);
+    getPassportClientsMock.mockResolvedValue([...CLIENTS, { ...CLIENTS[0], id: "c2", full_name: "Client B" }]);
     let resolveA;
     const pendingA = new Promise((resolve) => { resolveA = resolve; });
     getClientVisitHistoryMock.mockImplementation((id) => id === "c1" ? pendingA : [
@@ -271,7 +281,10 @@ describe("BeautyPassport page", () => {
     expect(await screen.findByText("No visits logged yet — log the first one above.")).toBeInTheDocument();
   });
 
-  it("logs a new visit via the Log a visit form", async () => {
+  it("logs a new visit and refreshes the sidebar visit date", async () => {
+    getPassportClientsMock.mockResolvedValueOnce(CLIENTS).mockResolvedValueOnce([
+      { ...CLIENTS[0], visits: [{ visit_date: "2026-12-21" }] },
+    ]);
     createVisitLogMock.mockResolvedValue({ id: "v-new" });
     const user = userEvent.setup();
     renderPassport();
@@ -279,11 +292,15 @@ describe("BeautyPassport page", () => {
 
     await user.click(screen.getByRole("button", { name: /Log a visit/ }));
     await user.type(fieldInput(/Notes/), "First visit, great chat.");
+    await user.clear(fieldInput(/Visit date/));
+    await user.type(fieldInput(/Visit date/), "2026-12-21");
     await user.click(screen.getByRole("button", { name: "Log visit" }));
 
     await waitFor(() => expect(createVisitLogMock).toHaveBeenCalledWith(
-      expect.objectContaining({ workspace_id: "ws-1", client_id: "c1", staff_id: "u1", summary_notes: "First visit, great chat." })
+      expect.objectContaining({ workspace_id: "ws-1", client_id: "c1", staff_id: "u1", summary_notes: "First visit, great chat.", visit_date: "2026-12-21" })
     ));
+    expect(await screen.findByRole("button", { name: /Amira Al-Fahad.*Last visit 21 December 2026/ })).toBeInTheDocument();
+    expect(getPassportClientsMock.mock.calls).toEqual([["ws-1"], ["ws-1"]]);
   });
 
   it("requires a visit date before saving a visit log", async () => {
