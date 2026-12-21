@@ -27,6 +27,39 @@ function formatVisitDate(date, lang) {
   return new Date(date).toLocaleDateString(intlLocale(lang), { dateStyle: "long", timeZone: "UTC" });
 }
 
+function formulaMix(visit) {
+  const mix = visit.formula_data?.mix;
+  return typeof mix === "string" ? mix.trim() : "";
+}
+
+function useClientHistory(clientId, token, load, fallback) {
+  const [result, setResult] = useState(null);
+
+  useEffect(() => {
+    setResult(null);
+    if (!clientId) return;
+    let cancelled = false;
+    async function fetchRows() {
+      try {
+        const rows = await load(clientId);
+        if (!cancelled) setResult({ clientId, token, rows });
+      } catch (error) {
+        if (!cancelled) setResult({ clientId, token, failed: true, message: error?.message });
+      }
+    }
+    fetchRows();
+    return () => { cancelled = true; };
+  }, [clientId, token, load]);
+
+  // Block stale rows and errors even before the new client's effect runs.
+  const current = result?.clientId === clientId && result?.token === token ? result : null;
+  return {
+    rows: current?.rows ?? [],
+    loading: !current,
+    error: current?.failed ? current.message || fallback : null,
+  };
+}
+
 function initials(name) {
   return (name || "?").split(" ").map((n) => n[0]).slice(0, 2).join("").toUpperCase();
 }
@@ -63,22 +96,19 @@ export default function BeautyPassport() {
   const client = clients.find((c) => c.id === selectedId) ?? null;
 
   const [reloadToken, setReloadToken] = useState(0);
-  const [history, setHistory] = useState(null);
-  // Guard the render before the new client's effect starts, too.
-  const detail = history?.clientId === client?.id && history?.token === reloadToken ? history : null;
-  const detailLoading = !detail;
-  const detailError = detail?.error;
-  const appointments = detail?.appointments ?? [];
-  const visits = detail?.visits ?? [];
+  const appointmentHistory = useClientHistory(client?.id, reloadToken, getAppointmentsByClient, t("passport.appointmentsError", lang));
+  const visitHistory = useClientHistory(client?.id, reloadToken, getClientVisitHistory, t("passport.visitsError", lang));
+  const appointments = appointmentHistory.rows;
+  const visits = visitHistory.rows;
   // Visit history is newest first. Only the formula can come from an older visit.
-  const formulaVisit = visits.find((visit) => visit.formula_data?.mix?.trim());
+  const formulaVisit = visits.find(formulaMix);
   const latestNote = visits[0]?.summary_notes?.trim();
   const noteText = visits.length ? latestNote || t("passport.noVisitNote", lang) : t("passport.noVisitsRecorded", lang);
-  const historyFeedback = detailLoading ? (
-    <p style={{ color: "var(--text-tertiary)" }}>{t("route.loading", lang)}</p>
-  ) : detailError ? (
-    <p style={{ color: "var(--error-fg)" }}>{detailError}</p>
-  ) : null;
+  function historyFeedback({ loading, error }) {
+    if (loading) return <p style={{ color: "var(--text-tertiary)" }}>{t("route.loading", lang)}</p>;
+    if (error) return <p style={{ color: "var(--error-fg)" }}>{error}</p>;
+    return null;
+  }
 
   const [expandedVisitId, setExpandedVisitId] = useState(null);
   const [visitFiles, setVisitFiles] = useState({}); // visitId -> files[]
@@ -125,38 +155,6 @@ export default function BeautyPassport() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [workspaceId, workspaceLoading]);
 
-  useEffect(() => {
-    if (!client) {
-      setHistory(null);
-      return;
-    }
-    let cancelled = false;
-
-    async function loadDetail() {
-      setHistory(null);
-      const request = { clientId: client.id, token: reloadToken };
-      try {
-        const [apptRows, visitRows] = await Promise.all([
-          getAppointmentsByClient(client.id),
-          getClientVisitHistory(client.id),
-        ]);
-        if (cancelled) return;
-        setHistory({ ...request, appointments: apptRows, visits: visitRows });
-      } catch (err) {
-        if (!cancelled) setHistory({ ...request, error: err.message || t("passport.detailErrorFallback", lang) });
-      }
-    }
-
-    loadDetail();
-    return () => {
-      cancelled = true;
-    };
-    // `lang` is deliberately excluded -- see Appointments.jsx's identical
-    // comment for why (fallback error-message translation only, not worth
-    // an extra fetch on a language switch).
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [client, reloadToken]);
-
   const filteredClients = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) return clients;
@@ -197,7 +195,7 @@ export default function BeautyPassport() {
       appointment_id: visit.appointment_id || "",
       summary_notes: visit.summary_notes || "",
       products_used: (visit.products_used || []).join(", "),
-      formula_mix: visit.formula_data?.mix || "",
+      formula_mix: formulaMix(visit),
       recommendation: visit.formula_data?.recommendation || "",
       before_photo_url: "",
       after_photo_url: "",
@@ -378,17 +376,17 @@ export default function BeautyPassport() {
                     value={client.allergies?.length ? client.allergies.join(", ") : t("passport.noneOnFile", lang)}
                     warn={client.allergies?.length > 0}
                   />
-                  {detailLoading ? (
+                  {visitHistory.loading ? (
                     <p role="status">{t("route.loading", lang)}</p>
-                  ) : detailError ? (
-                    <p role="alert" style={{ color: "var(--error-fg)" }}>{detailError}</p>
+                  ) : visitHistory.error ? (
+                    <p role="alert" style={{ color: "var(--error-fg)" }}>{visitHistory.error}</p>
                   ) : (
                     <>
                       <InfoCard
                         icon={FlaskConical}
                         label={t("passport.lastFormula", lang)}
                         value={formulaVisit ? (
-                          <>{formulaVisit.formula_data.mix.trim()}<br /><time dateTime={formulaVisit.visit_date}>{formatVisitDate(formulaVisit.visit_date, lang)}</time></>
+                          <>{formulaMix(formulaVisit)}<br /><time dateTime={formulaVisit.visit_date}>{formatVisitDate(formulaVisit.visit_date, lang)}</time></>
                         ) : t("passport.noFormula", lang)}
                       />
                       <InfoCard icon={NotebookPen} label={t("passport.latestVisitNote", lang)} value={noteText} />
@@ -414,11 +412,11 @@ export default function BeautyPassport() {
             {/* Appointment history */}
             <div>
               <h3 style={{ fontFamily: "var(--font-display)", fontSize: "var(--text-h3)", color: "var(--text-primary)", margin: "0 0 var(--space-4)" }}>{t("passport.appointmentHistory", lang)}</h3>
-              {historyFeedback}
-              {!historyFeedback && appointments.length === 0 && (
+              {historyFeedback(appointmentHistory)}
+              {!appointmentHistory.loading && !appointmentHistory.error && appointments.length === 0 && (
                 <p style={{ color: "var(--text-tertiary)", fontSize: 14 }}>{t("passport.noAppointmentsYet", lang)}</p>
               )}
-              {!detailLoading && appointments.length > 0 && (
+              {appointments.length > 0 && (
                 <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
                   {appointments.map((a) => (
                     <div key={a.id} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, borderRadius: "var(--radius-lg)", border: "1px solid var(--border-subtle)", background: "var(--surface-card)", padding: "12px 16px", fontSize: 14 }}>
@@ -442,8 +440,8 @@ export default function BeautyPassport() {
                 <Button variant="secondary" size="sm" icon={<Plus size={15} />} onClick={openLogVisit}>{t("passport.logVisit", lang)}</Button>
               </div>
 
-              {historyFeedback}
-              {!historyFeedback && visits.length === 0 && (
+              {historyFeedback(visitHistory)}
+              {!visitHistory.loading && !visitHistory.error && visits.length === 0 && (
                 <p style={{ color: "var(--text-tertiary)", fontSize: 14 }}>{t("passport.noVisitsLogged", lang)}</p>
               )}
 
@@ -489,7 +487,7 @@ export default function BeautyPassport() {
                             )}
                           </PassportField>
                           <PassportField label={t("passport.field.formula", lang)}>
-                            <p style={{ margin: 0, fontSize: 14, color: "var(--text-primary)" }}>{v.formula_data?.mix || "—"}</p>
+                            <p style={{ margin: 0, fontSize: 14, color: "var(--text-primary)" }}>{formulaMix(v) || "—"}</p>
                           </PassportField>
                           <PassportField label={t("passport.field.nextRecommendation", lang)}>
                             <p style={{ margin: 0, fontSize: 14, color: "var(--text-primary)" }}>{v.formula_data?.recommendation || "—"}</p>

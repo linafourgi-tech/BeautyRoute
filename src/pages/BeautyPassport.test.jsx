@@ -148,6 +148,41 @@ describe("BeautyPassport page", () => {
     expect(glance.queryByText("Older note")).not.toBeInTheDocument();
   });
 
+  it("skips non-string formulas and uses the last valid mix and its own date", async () => {
+    getClientVisitHistoryMock.mockResolvedValue([
+      { id: "v4", visit_date: "2026-08-03", formula_data: { mix: { shade: "7" } }, summary_notes: "Latest note" },
+      { id: "v3", visit_date: "2026-08-02", formula_data: { mix: 123 } },
+      { id: "v2", visit_date: "2026-08-01", formula_data: { mix: ["Invalid mix"] } },
+      { id: "v1", visit_date: "2026-07-20", formula_data: { mix: " 7A " } },
+    ]);
+    renderPassport();
+    const glance = within(await screen.findByRole("region", { name: "At a glance" }));
+    expect(await glance.findByText("7A")).toHaveTextContent("20 July 2026");
+    expect(glance.getByText("Latest note")).toBeInTheDocument();
+    await userEvent.setup().click(screen.getByRole("button", { name: /3 August 2026/ }));
+    expect(glance.getByText("7A")).toBeInTheDocument();
+  });
+
+  it("shows visits while appointments are pending and after they fail", async () => {
+    let failAppointments;
+    getAppointmentsByClientMock.mockReturnValue(new Promise((_, reject) => { failAppointments = reject; }));
+    getClientVisitHistoryMock.mockResolvedValue([
+      { id: "v1", visit_date: "2026-07-20", formula_data: { mix: "7A" }, summary_notes: "Cool gloss" },
+    ]);
+    renderPassport();
+    const glance = within(await screen.findByRole("region", { name: "At a glance" }));
+    expect(await glance.findByText("Cool gloss")).toBeInTheDocument();
+    expect(screen.getByText("Loading…")).toBeInTheDocument();
+    expect(glance.queryByRole("status")).not.toBeInTheDocument();
+    failAppointments(new Error("Appointments unavailable"));
+    expect(await screen.findByText("Appointments unavailable")).toBeInTheDocument();
+    expect(screen.queryByText("No appointments booked yet.")).not.toBeInTheDocument();
+    expect(glance.queryByRole("alert")).not.toBeInTheDocument();
+    expect(glance.getByText("Cool gloss")).toBeInTheDocument();
+    expect(glance.getByText("7A")).toHaveTextContent("20 July 2026");
+    expect(screen.getByRole("button", { name: /20 July 2026/ })).toBeInTheDocument();
+  });
+
   it("hides previous history on client switches and distinguishes loading, failure and empty history", async () => {
     const user = userEvent.setup();
     getClientsMock.mockResolvedValue([...CLIENTS,
@@ -163,11 +198,13 @@ describe("BeautyPassport page", () => {
     await user.click(screen.getByText("Maya"));
     const glance = within(screen.getByRole("region", { name: "At a glance" }));
     expect(glance.getByRole("status")).toBeInTheDocument();
-    expect(screen.getAllByText("Loading…")).toHaveLength(3);
+    expect(await screen.findByText("No appointments booked yet.")).toBeInTheDocument();
+    expect(screen.getAllByText("Loading…")).toHaveLength(2);
     expect(screen.queryByText(/Private note|7A|20 July 2026|No formula recorded/)).not.toBeInTheDocument();
     fail(new Error("History unavailable"));
     expect(await glance.findByRole("alert")).toHaveTextContent("History unavailable");
-    expect(screen.getAllByText("History unavailable")).toHaveLength(3);
+    expect(screen.getAllByText("History unavailable")).toHaveLength(2);
+    expect(screen.getByText("No appointments booked yet.")).toBeInTheDocument();
     expect(screen.queryByText(/Private note|7A|No formula recorded|No visits logged|No note recorded/)).not.toBeInTheDocument();
     await user.click(screen.getByText("Noor"));
     expect(await glance.findByText("No formula recorded")).toBeInTheDocument();
