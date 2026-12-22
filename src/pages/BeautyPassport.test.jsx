@@ -11,6 +11,7 @@ const getPassportClientsMock = vi.fn();
 const getAppointmentsByClientMock = vi.fn();
 const getClientVisitHistoryMock = vi.fn();
 const createVisitLogMock = vi.fn();
+const updateClientMock = vi.fn();
 const updateVisitLogMock = vi.fn();
 const getFilesForEntityMock = vi.fn();
 const createFileMock = vi.fn();
@@ -22,7 +23,7 @@ vi.mock("../hooks/useSession", () => ({ useSession: () => useSessionMock() }));
 vi.mock("../contexts/useWorkspaceContext", () => ({ useWorkspaceContext: () => useWorkspaceContextMock() }));
 vi.mock("../hooks/useCurrentWorkspace", () => ({ useCurrentWorkspace: () => useCurrentWorkspaceMock() }));
 vi.mock("../hooks/useSubscription", () => ({ useSubscription: () => useSubscriptionMock() }));
-vi.mock("../services/clients", () => ({ getPassportClients: (...a) => getPassportClientsMock(...a) }));
+vi.mock("../services/clients", () => ({ getPassportClients: (...a) => getPassportClientsMock(...a), updateClient: (...a) => updateClientMock(...a) }));
 vi.mock("../services/appointments", () => ({ getAppointmentsByClient: (...a) => getAppointmentsByClientMock(...a) }));
 vi.mock("../services/visits", () => ({
   getClientVisitHistory: (...a) => getClientVisitHistoryMock(...a),
@@ -84,6 +85,7 @@ describe("BeautyPassport page", () => {
     getAppointmentsByClientMock.mockReset();
     getClientVisitHistoryMock.mockReset();
     createVisitLogMock.mockReset();
+    updateClientMock.mockReset();
     updateVisitLogMock.mockReset();
     getFilesForEntityMock.mockReset();
     createFileMock.mockReset();
@@ -301,6 +303,37 @@ describe("BeautyPassport page", () => {
     ));
     expect(await screen.findByRole("button", { name: /Amira Al-Fahad.*Last visit 21 December 2026/ })).toBeInTheDocument();
     expect(getPassportClientsMock.mock.calls).toEqual([["ws-1"], ["ws-1"]]);
+  });
+
+  it("saves explicitly entered allergies to the client without saving or discarding visit notes", async () => {
+    const user = userEvent.setup();
+    updateClientMock.mockResolvedValue({ allergies: ["PPD", "Latex"] });
+    renderPassport();
+    await user.click(await screen.findByRole("button", { name: /Log a visit/ }));
+    await user.type(fieldInput(/Notes/), "Reaction reported during visit.");
+    await user.type(fieldInput("Allergies"), "PPD, Latex");
+    expect(screen.getByRole("button", { name: "Log visit" })).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "Save allergies" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Log visit" })).toBeEnabled());
+    expect(updateClientMock).toHaveBeenCalledWith("c1", { allergies: ["PPD", "Latex"] });
+    expect(createVisitLogMock).not.toHaveBeenCalled();
+    expect(fieldInput(/Notes/)).toHaveValue("Reaction reported during visit.");
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    const glance = within(screen.getByRole("region", { name: "At a glance" }));
+    expect(glance.getByText("PPD, Latex")).toBeInTheDocument();
+  });
+
+  it("keeps the allergy entry available to retry when saving fails", async () => {
+    const user = userEvent.setup();
+    updateClientMock.mockRejectedValue(new Error("offline"));
+    renderPassport();
+    await user.click(await screen.findByRole("button", { name: /Log a visit/ }));
+    await user.type(fieldInput("Allergies"), "PPD");
+    await user.click(screen.getByRole("button", { name: "Save allergies" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Couldn’t save allergies");
+    expect(fieldInput("Allergies")).toHaveValue("PPD");
+    expect(screen.getByRole("button", { name: "Save allergies" })).toBeEnabled();
+    expect(createVisitLogMock).not.toHaveBeenCalled();
   });
 
   it("requires a visit date before saving a visit log", async () => {

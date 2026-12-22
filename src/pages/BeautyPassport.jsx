@@ -6,7 +6,7 @@ import { useCurrentWorkspace } from "../hooks/useCurrentWorkspace";
 import { useSession } from "../hooks/useSession";
 import { useSubscription } from "../hooks/useSubscription";
 import { hasFeature } from "../services/subscription";
-import { getPassportClients } from "../services/clients";
+import { getPassportClients, updateClient } from "../services/clients";
 import { getAppointmentsByClient } from "../services/appointments";
 import { getClientVisitHistory, createVisitLog, updateVisitLog } from "../services/visits";
 import { getFilesForEntity, createFile } from "../services/files";
@@ -69,6 +69,7 @@ function emptyVisitForm() {
     visit_date: new Date().toISOString().slice(0, 10),
     appointment_id: "",
     summary_notes: "",
+    allergies: "",
     products_used: "",
     formula_mix: "",
     recommendation: "",
@@ -118,6 +119,10 @@ export default function BeautyPassport() {
   const [form, setForm] = useState(emptyVisitForm());
   const [formError, setFormError] = useState("");
   const [saving, setSaving] = useState(false);
+  const [savingAllergies, setSavingAllergies] = useState(false);
+  const [allergyError, setAllergyError] = useState("");
+  const recordedAllergies = (client?.allergies ?? []).join(", ");
+  const allergiesDirty = form.allergies !== recordedAllergies;
 
   useEffect(() => {
     if (workspaceLoading) return;
@@ -183,7 +188,8 @@ export default function BeautyPassport() {
 
   function openLogVisit() {
     setEditingVisitId(null);
-    setForm(emptyVisitForm());
+    setForm({ ...emptyVisitForm(), allergies: recordedAllergies });
+    setAllergyError("");
     setFormError("");
     setFormOpen(true);
   }
@@ -194,18 +200,38 @@ export default function BeautyPassport() {
       visit_date: visit.visit_date,
       appointment_id: visit.appointment_id || "",
       summary_notes: visit.summary_notes || "",
+      allergies: recordedAllergies,
       products_used: (visit.products_used || []).join(", "),
       formula_mix: formulaMix(visit),
       recommendation: visit.formula_data?.recommendation || "",
       before_photo_url: "",
       after_photo_url: "",
     });
+    setAllergyError("");
     setFormError("");
     setFormOpen(true);
   }
 
+  async function saveAllergies() {
+    if (!client || saving || savingAllergies || !allergiesDirty) return;
+    const clientId = client.id;
+    const allergies = form.allergies.split(",").map((value) => value.trim()).filter(Boolean);
+    setSavingAllergies(true);
+    setAllergyError("");
+    try {
+      const updated = await updateClient(clientId, { allergies });
+      setClients((rows) => rows.map((row) => row.id === clientId ? { ...row, allergies: updated.allergies } : row));
+      setForm((draft) => ({ ...draft, allergies: (updated.allergies ?? []).join(", ") }));
+    } catch {
+      setAllergyError(t("passport.allergiesSaveError", lang));
+    } finally {
+      setSavingAllergies(false);
+    }
+  }
+
   async function handleSaveVisit(e) {
     e.preventDefault();
+    if (!client || saving || savingAllergies || allergiesDirty) return;
     if (!form.visit_date) {
       setFormError(t("passport.validation.visitDate", lang));
       return;
@@ -520,12 +546,12 @@ export default function BeautyPassport() {
 
       <Dialog
         open={formOpen}
-        onClose={() => !saving && setFormOpen(false)}
+        onClose={() => !saving && !savingAllergies && setFormOpen(false)}
         title={editingVisitId ? t("passport.editVisitTitle", lang) : t("passport.logVisitTitle", lang)}
         footer={
           <>
-            <Button variant="secondary" onClick={() => setFormOpen(false)} disabled={saving}>{t("action.cancel", lang)}</Button>
-            <Button variant="gold" onClick={handleSaveVisit} disabled={saving}>{saving ? t("action.saving", lang) : editingVisitId ? t("appointments.saveChanges", lang) : t("passport.logVisitAction", lang)}</Button>
+            <Button variant="secondary" onClick={() => setFormOpen(false)} disabled={saving || savingAllergies}>{t("action.cancel", lang)}</Button>
+            <Button variant="gold" onClick={handleSaveVisit} disabled={saving || savingAllergies || allergiesDirty}>{saving ? t("action.saving", lang) : editingVisitId ? t("appointments.saveChanges", lang) : t("passport.logVisitAction", lang)}</Button>
           </>
         }
       >
@@ -554,6 +580,22 @@ export default function BeautyPassport() {
                 style={{ width: "100%", background: "var(--surface-card)", border: "1px solid var(--border-default)", borderRadius: "var(--radius-md)", padding: "10px 14px", fontSize: 14, color: "var(--text-primary)", fontFamily: "var(--font-body)", outline: "none", resize: "none", boxSizing: "border-box" }}
               />
             </div>
+
+            <fieldset disabled={saving || savingAllergies} style={{ border: 0, margin: 0, padding: 0, minWidth: 0 }}>
+              <Input
+                label={t("passport.allergies", lang)}
+                hint={t("passport.allergiesSaveHint", lang)}
+                value={form.allergies}
+                onChange={(e) => {
+                  setForm({ ...form, allergies: e.target.value });
+                  setAllergyError("");
+                }}
+              />
+              <Button type="button" variant="secondary" size="sm" onClick={saveAllergies} disabled={!allergiesDirty}>
+                {savingAllergies ? t("action.saving", lang) : t("passport.saveAllergies", lang)}
+              </Button>
+              {allergyError && <p role="alert" style={{ color: "var(--error-fg)" }}>{allergyError}</p>}
+            </fieldset>
 
             <Input label={t("passport.productsUsedCsv", lang)} value={form.products_used} onChange={(e) => setForm({ ...form, products_used: e.target.value })} />
             <Input label={t("passport.formula", lang)} value={form.formula_mix} onChange={(e) => setForm({ ...form, formula_mix: e.target.value })} placeholder={t("passport.formulaPlaceholder", lang)} />
